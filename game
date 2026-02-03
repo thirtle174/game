@@ -1,0 +1,543 @@
+from ursina import *
+from ursina.prefabs.first_person_controller import FirstPersonController
+import random
+import time
+import math
+
+app = Ursina()
+
+# ─── PERFORMANCE & WINDOW ────────────────────────────────────
+application.development_mode = False
+application.target_framerate = 60
+window.vsync = True
+window.fps_counter.enabled = True
+window.title = 'Granny Nightmare - Normal Difficulty'
+
+# ─── ATMOSPHERE ──────────────────────────────────────────────
+scene.fog_density = 0.04
+scene.fog_color = color.rgba(0, 0, 8, 1)
+scene.ambient_light = color.rgba(10, 10, 18, 1)
+
+sun = DirectionalLight(shadows=False)
+sun.look_at(Vec3(0.3, -1, 0.6))
+sun.color = color.rgba(15, 15, 28, 1)
+sun.intensity = 0.12
+
+Sky(color=color.night)
+
+# ─── SOUNDS ──────────────────────────────────────────────────
+audios = {}
+try:
+    audios['ambient']     = Audio('assets/ambience_creepy.ogg',      loop=True,  autoplay=True, volume=0.25)
+    audios['footsteps']   = Audio('assets/footstep_wood.ogg',        loop=False, volume=0.65)
+    audios['granny_chase']= Audio('assets/granny_growl.ogg',         loop=True,  volume=0.45)
+    audios['granny_step'] = Audio('assets/heavy_footstep.ogg',       loop=False, volume=0.6)
+    audios['heartbeat']   = Audio('assets/heartbeat_fast.ogg',       loop=True,  volume=0.35)
+    audios['scream']      = Audio('assets/horror_scream.ogg',        loop=False, volume=0.95)
+    audios['hide']        = Audio('assets/cloth_rustle.ogg',         loop=False, volume=0.45)
+    audios['spider_hiss'] = Audio('assets/spider_hiss.ogg',          loop=False, volume=0.8)
+    audios['door_open']   = Audio('assets/door_creak.ogg',           loop=False, volume=0.7)
+except:
+    pass
+
+def play_sound(name):
+    if name in audios: audios[name].play()
+
+def stop_sound(name):
+    if name in audios: audios[name].stop()
+
+# ─── WORLD ───────────────────────────────────────────────────
+
+ground = Entity(model='plane', scale=60, texture='grass', collider='box',
+                texture_scale=(18,18), color=color.dark_gray.tint(0.05), y=0)
+
+house = Entity(model='cube', scale=(30,10,40), texture='brick', double_sided=True,
+               color=color.gray.tint(-0.35), collider=None, y=5)
+
+wall_thickness = 0.4
+Entity(model='cube', scale=(30+wall_thickness*2,10,wall_thickness), position=(0,5,20), collider='box', visible=False)
+Entity(model='cube', scale=(30+wall_thickness*2,10,wall_thickness), position=(0,5,-20), collider='box', visible=False)
+Entity(model='cube', scale=(wall_thickness,10,40+wall_thickness*2), position=(15,5,0), collider='box', visible=False)
+Entity(model='cube', scale=(wall_thickness,10,40+wall_thickness*2), position=(-15,5,0), collider='box', visible=False)
+
+# Internal walls
+Entity(model='cube', scale=(0.4,8,14), position=Vec3(-7.5,4,2), collider='box', texture='brick', color=color.gray.darker(), double_sided=True)
+Entity(model='cube', scale=(0.4,8,14), position=Vec3(7.5,4,2),   collider='box', texture='brick', color=color.gray.darker(), double_sided=True)
+Entity(model='cube', scale=(16,8,0.4), position=Vec3(-2,4,9),    collider='box', texture='brick', color=color.gray.darker(), double_sided=True)
+Entity(model='cube', scale=(0.4,8,10), position=Vec3(11,4,6),    collider='box', texture='brick', color=color.gray.darker(), double_sided=True)
+
+Entity(model='cube', scale=(30,0.2,40), position=(0,10.1,0), color=color.black.tint(-0.1), collider=None)
+
+# ─── HIDING SPOTS (house) ────────────────────────────────────
+
+hiding_spots = []
+
+# Wardrobe
+wardrobe_pos = Vec3(9, 2.5, 7)
+Entity(model='cube', color=color.brown.darker(), scale=(2.2,5,1.6), collider='box', position=wardrobe_pos, texture='wood')
+hiding_spots.append((wardrobe_pos, "WARDROBE", Vec3(0, -1, 0)))
+
+# Bed
+bed_pos = Vec3(-9, 0.2, -6)
+Entity(model='cube', color=color.brown.darker(), scale=(4.2,0.3,2.7), collider='box', position=bed_pos)
+hiding_spots.append((bed_pos, "BED", Vec3(0, 0.3, 0)))
+
+# Cabinet
+cabinet_pos = Vec3(-10.5, 2.5, 5)
+Entity(model='cube', color=color.brown.darker(), scale=(1.8,5.2,1.8), collider='box', position=cabinet_pos, texture='wood')
+hiding_spots.append((cabinet_pos, "CABINET", Vec3(0, -1.2, 0)))
+
+# Curtain
+curtain_pos = Vec3(12.5, 3, -8)
+Entity(model='quad', scale=(3.2,5.5), color=color.purple.tint(-0.6), position=curtain_pos + Vec3(0,0,0.1),
+       rotation=(0,90,0), double_sided=True, collider='box')
+hiding_spots.append((curtain_pos, "CURTAIN", Vec3(-0.8, -0.5, 0)))
+
+# Under Desk
+desk_pos = Vec3(-5.5, 0.8, 12)
+Entity(model='cube', color=color.brown, scale=(3,0.15,2.5), position=desk_pos, collider='box')
+hiding_spots.append((desk_pos, "UNDER DESK", Vec3(0, -0.6, 0)))
+
+# ─── BASEMENT ────────────────────────────────────────────────
+
+basement_group = []
+basement_floor = Entity(model='plane', scale=25, texture='grass', collider='box', texture_scale=(8,8),
+                        color=color.gray.darker(), y=-12, enabled=False)
+basement_group.append(basement_floor)
+
+for pos, scale in [
+    ((0,-7,0), (22,8,0.3)), ((-11,-7,0),(0.3,8,22)), ((11,-7,0),(0.3,8,22)), ((0,-7,11),(22,8,0.3))
+]:
+    w = Entity(model='cube', scale=scale, position=pos, collider='box', texture='concrete',
+               color=color.gray.darker(), double_sided=True, y=-7.5, enabled=False)
+    basement_group.append(w)
+
+Entity(model='cube', scale=(0.3,6,12), position=Vec3(-4,-10,2), collider='box',
+       texture='concrete', color=color.gray.darker(), double_sided=True, enabled=False)
+Entity(model='cube', scale=(10,6,0.3), position=Vec3(0,-10,6), collider='box',
+       texture='concrete', color=color.gray.darker(), double_sided=True, enabled=False)
+Entity(model='cube', scale=(22,0.2,22), position=(0,-11.9,0), color=color.black, collider=None, enabled=False)
+
+# Basement hiding spots
+basement_hiding = [
+    (Vec3(-6.5, -10.5, -3.5), "CRATES",     Vec3(0, -0.9, 0)),
+    (Vec3(7.8,  -10.8, 4.2),  "PIPES",      Vec3(-0.7, -0.6, 0)),
+    (Vec3(-2.5, -11,   8),    "WORKBENCH",  Vec3(0, -0.5, 0))
+]
+
+# Cobwebs
+for _ in range(12):
+    Entity(model='quad', scale=(1.5,1.5), color=color.gray.tint(0.3),
+           position=(random.uniform(-9,9), -9.5, random.uniform(-9,9)),
+           rotation=(0,random.uniform(0,360),0), enabled=False, double_sided=True)
+
+# ─── PLAYER & FLASHLIGHT ─────────────────────────────────────
+
+player = FirstPersonController(position=(0,2,-12), speed=7, jump_height=3, gravity=1.2,
+                               mouse_sensitivity=Vec2(80,80))
+
+flashlight = Entity(parent=camera, position=Vec3(0.22,-0.12,0.65), rotation_x=5)
+flashlight.light = SpotLight(color=color.white, shadows=False, energy=3.8, range=25)
+flashlight.light.innerAngle = math.radians(28)
+flashlight.light.outerAngle = math.radians(52)
+flashlight.enabled = True
+
+# ─── GRANNY ──────────────────────────────────────────────────
+
+granny = Entity(model='cube', scale=(1.4,1.9,1.0), collider='box', position=(0,1.2,5))
+granny.color = color.red.tint(-0.5)
+head = Entity(model='sphere', scale=(1.35,1.45,1.25), color=granny.color.tint(0.15), parent=granny, position=(0,2.15,0))
+left_eye  = Entity(model='sphere', scale=0.17, color=color.ivory.tint(-0.1), parent=head, position=(-0.42,0.18,0.58))
+right_eye = Entity(model='sphere', scale=0.17, color=color.ivory.tint(-0.1), parent=head, position=(0.42,0.18,0.58))
+Entity(light=PointLight(color=color.azure.tint(-0.2), energy=2.2, range=4.5), parent=left_eye)
+Entity(light=PointLight(color=color.azure.tint(-0.2), energy=2.2, range=4.5), parent=right_eye)
+left_arm_upper  = Entity(model='cylinder', scale=(0.2,1.05,0.2), rotation=(0,0,90), position=(-0.85,1.65,0), parent=granny, color=granny.color.tint(-0.1))
+left_arm_lower  = Entity(model='cylinder', scale=(0.17,0.85,0.17), rotation=(0,0,90), position=(0,-0.95,0), parent=left_arm_upper, color=granny.color.tint(-0.15))
+right_arm_upper = Entity(model='cylinder', scale=(0.2,1.05,0.2), rotation=(0,0,90), position=(0.85,1.65,0), parent=granny, color=granny.color.tint(-0.1))
+right_arm_lower = Entity(model='cylinder', scale=(0.17,0.85,0.17), rotation=(0,0,90), position=(0,-0.95,0), parent=right_arm_upper, color=granny.color.tint(-0.15))
+Entity(parent=granny, position=(0,1.7,0), scale=4.2, light=PointLight(color=color.red.tint(-0.35), energy=0.75, range=12))
+
+# ─── KEYS ────────────────────────────────────────────────────
+
+key_spawns = [
+    Vec3(-10.5,0.8,-9.5), Vec3(9.5,0.8,-4), Vec3(-4.5,0.8,14.5),
+    Vec3(4.8,0.8,11.8), Vec3(-11.2,0.8,1.5), Vec3(10.8,0.8,3),
+    Vec3(-2,0.8,-7.5), Vec3(6.5,0.8,15)
+]
+key1 = Entity(model='cube', color=color.gold.tint(0.1), scale=0.5, collider='sphere', rotation=(0,0,45), enabled=True)
+Entity(parent=key1, scale=2.8, light=PointLight(color=color.yellow.tint(0.2), energy=1.3, range=8))
+key2 = Entity(model='cube', color=color.gold.tint(0.1), scale=0.5, collider='sphere', rotation=(0,0,45), enabled=True)
+Entity(parent=key2, scale=2.8, light=PointLight(color=color.yellow.tint(0.2), energy=1.3, range=8))
+
+# ─── BASEMENT ENTRANCE / EXIT ────────────────────────────────
+
+basement_door = Entity(model='cube', color=color.brown.darker(), scale=(3,0.2,3), position=(0,0.1,8),
+                       collider='box', texture='wood')
+Entity(model='cylinder', scale=(0.1,0.3,0.1), rotation=(90,0,0), position=(0,0.1,8.1), color=color.silver)
+
+stairs = Entity(model='cube', color=color.brown.darker(), scale=(4,0.2,4), position=(0,-5.9,8), collider='box', enabled=False)
+
+final_exit = Entity(model='cube', color=color.dark_gray, scale=(3.5,5,0.3), position=(0,-9,10.2),
+                    collider='box', texture='metal', enabled=False)
+Entity(model='sphere', scale=0.15, position=(0,-9.5,10.35), color=color.silver, enabled=False)
+
+# ─── SPIDER ──────────────────────────────────────────────────
+
+spider = None
+spider_legs = []
+
+def create_spider():
+    global spider, spider_legs
+    if spider: destroy(spider)
+    spider = Entity(model='sphere', scale=(0.9, 0.45, 1.3), collider='sphere',
+                    position=(random.uniform(-7,7), -10.5, random.uniform(-5,5)))
+    spider.color = color.black.tint(-0.3)
+
+    spider_legs = []
+    for i in range(8):
+        angle = i * 45
+        leg = Entity(model='cylinder', scale=(0.09, 0.75, 0.09), parent=spider, color=color.gray.darker())
+        leg.position = Vec3(math.sin(math.radians(angle))*0.55, -0.25, math.cos(math.radians(angle))*0.55)
+        leg_2 = Entity(model='cylinder', scale=(0.08, 0.65, 0.08), parent=leg, color=color.gray.darker())
+        leg_2.position = (0, -0.75, 0)
+        leg_2.rotation_x = 30
+        spider_legs.append((leg, leg_2))
+
+    for px in [-0.28, 0.28]:
+        eye = Entity(model='sphere', scale=0.14, color=color.white.tint(-0.1), parent=spider, position=(px, 0.18, 0.62))
+        Entity(model='sphere', scale=0.07, color=color.red, parent=eye, position=(0,0,0.04))
+
+    Entity(parent=spider, position=(0,0,0.7), scale=4, light=PointLight(color=color.lime.tint(-0.5), energy=1.6, range=12))
+
+# ─── GAME STATE ──────────────────────────────────────────────
+
+keys_collected = 0
+key1_collected = False
+key2_collected = False
+in_basement = False
+basement_accessed = False
+is_hidden = False
+hiding_spot_pos = None
+hiding_spot_name = ""
+game_over = False
+last_death_time = 0
+bat = None
+clown_hat = None
+is_clown = False
+granny_chase_playing = False
+heartbeat_playing = False
+step_timer = 0.0
+granny_step_timer = 0.0
+shake_intensity = 0.0
+flashlight_on = True
+spider_jump_cooldown = 0
+
+# Normal difficulty values
+granny_speed_normal = 3.2
+granny_speed_chase = 5.2
+hearing_range_normal = 12
+hearing_range_loud = 18
+spider_speed = 6.5
+spider_jump_chance = 0.3
+spider_jump_cooldown_base = 3.0
+
+granny_spawns = [
+    Vec3(4.5,1.2,4), Vec3(-6.8,1.2,9.5), Vec3(7.2,1.2,-1),
+    Vec3(-7.5,1.2,-2.5), Vec3(1.5,1.2,12.5), Vec3(-3,1.2,5.8)
+]
+
+# ─── UI ──────────────────────────────────────────────────────
+
+days_text = Text(text='Keys: 0/2', position=window.top_right - Vec2(0.28,0.08),
+                 origin=(0,0), scale=2.5, color=color.orange.tint(-0.2))
+status_text = Text(text='', origin=(0,0), scale=2.2, duration=0,
+                   background=True, background_color=color.rgba(0,0,0,0.8))
+
+game_over_text = Text(
+    text='GAME OVER',
+    origin=(0,0),
+    scale=5,
+    color=color.red.tint(-0.2),
+    background=True,
+    background_color=color.rgba(0,0,0,0.85),
+    enabled=False
+)
+
+def update_ui():
+    days_text.text = f'Keys: {keys_collected}/2'
+
+def reset_game():
+    global keys_collected, key1_collected, key2_collected, in_basement, basement_accessed, is_hidden, hiding_spot_pos, hiding_spot_name, last_death_time, bat, clown_hat, is_clown, granny_chase_playing, heartbeat_playing, step_timer, granny_step_timer, shake_intensity, flashlight_on, spider_jump_cooldown, game_over, spider
+    player.position = (0,2,-12)
+    player.speed = 7
+    camera.rotation = (0,0,0)
+    keys_collected = 0
+    key1_collected = key2_collected = False
+    key1.enabled = key2.enabled = True
+    key1.position = random.choice(key_spawns)
+    key2.position = random.choice([s for s in key_spawns if distance(s, key1.position) > 4])
+    granny.enabled = True
+    granny.position = random.choice(granny_spawns)
+    granny.rotation_y = random.uniform(0,360)
+    basement_door.enabled = True
+    stairs.enabled = False
+    for e in basement_group + [basement_internal1, basement_internal2, basement_ceiling, final_exit] + scene.entities:
+        if hasattr(e, 'enabled'):
+            e.enabled = False
+    if spider:
+        destroy(spider)
+        spider = None
+    in_basement = basement_accessed = False
+    is_hidden = False
+    hiding_spot_pos = hiding_spot_name = None
+    flashlight_on = True
+    flashlight.enabled = True
+    granny_chase_playing = heartbeat_playing = False
+    step_timer = granny_step_timer = shake_intensity = spider_jump_cooldown = 0.0
+    stop_sound('granny_chase')
+    stop_sound('heartbeat')
+    if bat: destroy(bat); bat = None
+    if clown_hat: destroy(clown_hat); clown_hat = None
+    is_clown = random.random() < 0.25
+    body_color = color.magenta.tint(-0.25) if is_clown else color.red.tint(-0.5)
+    granny.color = body_color
+    head.color = body_color.tint(0.15)
+    left_arm_upper.color = right_arm_upper.color = body_color.tint(-0.1)
+    left_arm_lower.color = right_arm_lower.color = body_color.tint(-0.15)
+    if is_clown:
+        clown_hat = Entity(model='cone', scale=(1.7,2.1,1), color=color.yellow.tint(0.2), parent=head, position=(0,0.9,0))
+        Entity(model='sphere', scale=0.45, color=color.white, parent=clown_hat, position=(0,2.1,0))
+    update_ui()
+    status_text.text = 'Collect 2 GLOWING KEYS! Hide E near furniture/curtain/desk/bed/wardrobe'
+    status_text.color = color.lime.tint(-0.2)
+    status_text.scale = 1.8
+    status_text.duration = 12
+    game_over_text.enabled = False
+    game_over = False
+    last_death_time = 0
+    scene.fog_density = 0.04
+    scene.ambient_light = color.rgba(10,10,18,1)
+
+def show_game_over(reason=""):
+    global game_over
+    game_over = True
+    game_over_text.text = 'GAME OVER\n' + reason.upper()
+    game_over_text.enabled = True
+    play_sound('scream')
+    invoke(reset_game, delay=5)
+
+def enter_basement():
+    global in_basement, basement_accessed
+    play_sound('door_open')
+    player.position = (0, -2.5, 7.8)
+    granny.enabled = False
+    basement_door.enabled = False
+    stairs.enabled = True
+    for e in basement_group + [basement_internal1, basement_internal2, basement_ceiling, final_exit]:
+        e.enabled = True
+    for e in scene.entities:
+        if hasattr(e, 'enabled') and 'quad' in str(e.model or ''):
+            e.enabled = True
+    create_spider()
+    in_basement = basement_accessed = True
+    status_text.text = 'BASEMENT! Escape the SPIDER - hide under crates/pipes/workbench!'
+    status_text.color = color.red.tint(-0.3)
+    status_text.scale = 3
+    status_text.duration = 8
+    scene.fog_density = 0.08
+    scene.ambient_light = color.rgba(5,5,10,1)
+
+def win_game():
+    status_text.text = 'YOU ESCAPED THE NIGHTMARE!'
+    status_text.color = color.azure
+    status_text.scale = 6
+    status_text.duration = 10
+    invoke(quit, delay=8)
+
+def update():
+    global keys_collected, key1_collected, key2_collected, in_basement, is_hidden, hiding_spot_pos, hiding_spot_name, last_death_time, bat, granny_chase_playing, heartbeat_playing, step_timer, granny_step_timer, shake_intensity, spider_jump_cooldown, spider, game_over
+    if game_over: return
+
+    dt = time.dt
+    now = time.time()
+    ppos = player.position
+
+    # CAMERA SHAKE
+    dist_enemy = distance(ppos, granny.position if not in_basement else (spider.position if spider else Vec3(0)))
+    target_shake = 0.28 if held_keys['shift'] else 0.18 if dist_enemy < 20 else 0
+    shake_intensity = lerp(shake_intensity, target_shake, 10*dt)
+    if shake_intensity > 0.01:
+        camera.rotation_x += random.uniform(-1,1) * shake_intensity
+        camera.rotation_y += random.uniform(-1,1) * shake_intensity * 0.75
+        camera.rotation_z += random.uniform(-1,1) * shake_intensity * 0.6
+
+    if not in_basement:
+        dist_granny = dist_enemy
+
+        if player.grounded and not is_hidden and player.velocity.length() > 0.75:
+            step_rate = 0.42 if not held_keys['shift'] else 0.3
+            step_timer += dt
+            if step_timer > step_rate:
+                play_sound('footsteps')
+                step_timer = 0
+
+        if dist_granny < 17 and not is_hidden:
+            if not heartbeat_playing:
+                play_sound('heartbeat')
+                heartbeat_playing = True
+        elif heartbeat_playing:
+            stop_sound('heartbeat')
+            heartbeat_playing = False
+
+        near_hide = False
+        sel_pos = sel_name = sel_off = None
+        for pos, name, off in hiding_spots:
+            if distance(ppos, pos) < 1.8:
+                near_hide = True
+                sel_pos, sel_name, sel_off = pos, name, off
+                break
+
+        if near_hide and held_keys['e'] and not is_hidden:
+            play_sound('hide')
+            hiding_spot_pos = sel_pos + sel_off
+            player.position = hiding_spot_pos
+            player.speed = 0
+            is_hidden = True
+            hiding_spot_name = sel_name
+            status_text.text = f'HIDING in {sel_name}! (E to exit)'
+            status_text.color = color.yellow
+            status_text.scale = 2.5
+            status_text.duration = 999999
+        elif is_hidden and held_keys['e']:
+            exit_dir = (ppos - granny.position).normalized()
+            player.position = hiding_spot_pos + exit_dir*1.8 + Vec3(0,1.2,0)
+            player.speed = 7
+            is_hidden = False
+            hiding_spot_name = ""
+            status_text.text = 'Exited hiding!'
+            status_text.color = color.orange
+            status_text.duration = 2.5
+
+        is_running = held_keys['shift'] or len(held_keys) > 3
+        hearing = hearing_range_loud if is_running else hearing_range_normal
+        chasing = dist_granny < hearing and not is_hidden
+        if chasing:
+            chase_dir = (ppos - granny.position).normalized()
+            pdir = player.velocity.normalized() if player.velocity.length() > 0.5 else Vec3(0)
+            away = pdir.dot(chase_dir)
+            speed_mult = 0.7 if away < -0.4 else 1.0
+            speed = granny_speed_chase * speed_mult if dist_granny < 10 else granny_speed_normal
+            granny.look_at(player, 'y')
+            granny.position += granny.forward * speed * dt
+            granny.rotation_y += random.uniform(-12,12) * dt * 25
+            left_arm_upper.rotation_z  = math.sin(now*9 +1)*28
+            right_arm_upper.rotation_z = math.sin(now*9 +2)*-28
+            if dist_granny < 22 and not granny_chase_playing:
+                play_sound('granny_chase')
+                granny_chase_playing = True
+            granny_step_timer += dt * (speed / granny_speed_normal * 1.3)
+            if granny_step_timer > 0.52:
+                play_sound('granny_step')
+                granny_step_timer = 0
+            if not bat:
+                bat = Entity(model='cube', scale=(0.14,0.14,1.75), color=color.saddle_brown.darker(),
+                             rotation=(28,90,15), position=(0,-1.1,-0.3), parent=right_arm_lower)
+        else:
+            granny.rotation_y += random.uniform(-95,95)*dt
+            granny.position += granny.forward * granny_speed_normal * 0.38 * dt
+            left_arm_upper.rotation_z = right_arm_upper.rotation_z = 0
+            if granny_chase_playing:
+                stop_sound('granny_chase')
+                granny_chase_playing = False
+            if bat: destroy(bat); bat = None
+
+        if key1.enabled and distance(player, key1) < 1.8 and not key1_collected:
+            key1.enabled = False
+            key1_collected = True
+            keys_collected += 1
+            update_ui()
+            status_text.text = 'KEY 1 COLLECTED!'
+            status_text.color = color.lime
+            status_text.scale = 3.5
+            status_text.duration = 3.5
+        if key2.enabled and distance(player, key2) < 1.8 and not key2_collected:
+            key2.enabled = False
+            key2_collected = True
+            keys_collected += 1
+            update_ui()
+            status_text.text = 'KEY 2 COLLECTED! Basement unlocked.'
+            status_text.color = color.lime
+            status_text.scale = 3.5
+            status_text.duration = 3.5
+
+        if keys_collected == 2 and distance(ppos, basement_door.position) < 2.5 and held_keys['e']:
+            enter_basement()
+
+        if dist_granny < 2.1 and now - last_death_time > 2:
+            last_death_time = now
+            show_game_over("Granny caught you")
+            return
+
+    else:  # BASEMENT
+        if not spider: return
+        dist_spider = distance(ppos, spider.position)
+
+        global spider_jump_cooldown
+        spider_jump_cooldown = max(0, spider_jump_cooldown - dt)
+
+        chasing = dist_spider < 18
+        if chasing:
+            spider.look_at(player, 'y')
+            speed = spider_speed
+
+            # Jump logic (less aggressive on normal)
+            if dist_spider < 8 and spider_jump_cooldown <= 0 and random.random() < spider_jump_chance:
+                jump_dir = (ppos - spider.position).normalized()
+                jump_height = 3.8 + random.uniform(-0.8, 0.8)
+                jump_dist = 7.5 + random.uniform(-1.5, 2)
+                spider.animate_position(spider.position + jump_dir * jump_dist + Vec3(0, jump_height, 0), duration=0.5, curve=curve.out_expo)
+                spider.animate_y(spider.y - jump_height * 0.25, duration=0.7, curve=curve.in_sine, delay=0.5)
+                play_sound('spider_hiss')
+                spider_jump_cooldown = spider_jump_cooldown_base + random.uniform(0, 1.5)
+            else:
+                spider.position += spider.forward * speed * dt
+
+            t = now * 10
+            for i, (upper, lower) in enumerate(spider_legs):
+                phase = i * 0.785
+                upper.rotation_z = math.sin(t + phase) * 50
+                lower.rotation_x = 25 + math.sin(t + phase + 1.57) * 35
+        else:
+            spider.rotation_y += random.uniform(-140,140)*dt
+            spider.position += spider.forward * 3.2 * dt
+            for upper, lower in spider_legs:
+                upper.rotation_z = 0
+                lower.rotation_x = 25
+
+        if distance(ppos, final_exit.position) < 2.2 and held_keys['e']:
+            win_game()
+
+        if dist_spider < 1.6 and now - last_death_time > 2:
+            last_death_time = now
+            show_game_over("Spider got you")
+            return
+
+    if key1.enabled: key1.rotation_y += 65 * dt
+    if key2.enabled: key2.rotation_y += 65 * dt
+
+def input(key):
+    if key == 'escape':
+        quit()
+    if key == 'f':
+        global flashlight_on
+        flashlight_on = not flashlight_on
+        flashlight.enabled = flashlight_on
+        status_text.text = f'Flashlight {"ON" if flashlight_on else "OFF"}'
+        status_text.color = color.cyan
+        status_text.duration = 2.5
+
+def lerp(a, b, t):
+    return a + (b - a) * t
+
+reset_game()
+app.run()
